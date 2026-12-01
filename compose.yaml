@@ -3,7 +3,7 @@ services:
     build: .
     network_mode: bridge
     ports:
-      - "127.0.0.1:${PORT:-50010}:8080"
+      - "127.0.0.1:${PORT:-8097}:8080"
     volumes:
       - project_data:/app/var
     healthcheck:
