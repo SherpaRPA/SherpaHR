@@ -2,7 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Api } from './api';
-import { Comment, Context, Project, Task, TaskDetail, TaskStatus } from './models';
+import { AttentionItem, AttentionReason, Comment, Context, Project, Task, TaskDetail, TaskStatus } from './models';
 
 @Component({
   selector: 'app-root',
@@ -16,6 +16,9 @@ export class AppComponent {
   projects = signal<Project[]>([]);
   project = signal<Project | null>(null);
   tasks = signal<Task[]>([]);
+  attention = signal<AttentionItem[]>([]);
+  attentionLoading = signal(false);
+  attentionError = signal('');
   detail = signal<TaskDetail | null>(null);
   loading = signal(false);
   saving = signal(false);
@@ -27,6 +30,7 @@ export class AppComponent {
   creating = signal(false);
   draft = this.emptyDraft();
   private generation = 0;
+  private attentionGeneration = 0;
   private detailGeneration = 0;
   readonly statuses: { value: TaskStatus; label: string }[] = [
     { value: 'open', label: 'Открыта' }, { value: 'in_progress', label: 'В работе' },
@@ -40,6 +44,8 @@ export class AppComponent {
     this.loading.set(true);
     this.error.set('');
     this.closeDetail();
+    // Started here so the summary loads in parallel and keeps its own lifetime.
+    const attention = this.loadAttention();
     try {
       const [context, projects] = await Promise.all([
         this.api.request<Context>('/context'), this.api.request<Project[]>('/projects'),
@@ -54,6 +60,48 @@ export class AppComponent {
     } finally {
       if (generation === this.generation) this.loading.set(false);
     }
+    await attention;
+  }
+
+  // The summary is a bonus view: a failure here must not break the project list.
+  async loadAttention(): Promise<void> {
+    const generation = ++this.attentionGeneration;
+    this.attentionLoading.set(true);
+    this.attentionError.set('');
+    try {
+      const items = await this.api.request<AttentionItem[]>('/attention');
+      if (generation === this.attentionGeneration) this.attention.set(items);
+    } catch (error) {
+      if (generation === this.attentionGeneration) {
+        // Keep the message local to the summary: projects and tasks stay usable.
+        this.attention.set([]);
+        this.attentionError.set(error instanceof Error ? error.message : 'Не удалось загрузить сводку');
+      }
+    } finally {
+      if (generation === this.attentionGeneration) this.attentionLoading.set(false);
+    }
+  }
+
+  async openAttention(item: AttentionItem): Promise<void> {
+    const project = this.projects().find(p => p.id === item.project_id);
+    if (!project) return;
+    if (this.project()?.id === project.id) {
+      const generation = ++this.detailGeneration;
+      this.error.set('');
+      this.creating.set(false);
+      this.detail.set(null);
+      try {
+        const detail = await this.api.request<TaskDetail>(`/tasks/${item.task_id}`);
+        if (generation !== this.detailGeneration) return;
+        this.applyDetail(detail);
+      } catch (error) {
+        if (generation === this.detailGeneration) this.fail(error);
+      }
+      return;
+    }
+    await this.selectProject(project);
+    const task = this.tasks().find(t => t.id === item.task_id);
+    if (task) await this.openTask(task);
   }
 
   switchUser(value: string): void {
@@ -99,16 +147,20 @@ export class AppComponent {
     try {
       const detail = await this.api.request<TaskDetail>(`/tasks/${task.id}`);
       if (generation !== this.detailGeneration) return;
-      this.detail.set(detail);
-      this.comment = '';
-      this.draft = {
-        title: detail.title, description: detail.description, status: detail.status,
-        assignee_id: detail.assignee_id,
-        due_at: detail.due_at ? detail.due_at.slice(0, 16) : '',
-      };
+      this.applyDetail(detail);
     } catch (error) {
       if (generation === this.detailGeneration) this.fail(error);
     }
+  }
+
+  private applyDetail(detail: TaskDetail): void {
+    this.detail.set(detail);
+    this.comment = '';
+    this.draft = {
+      title: detail.title, description: detail.description, status: detail.status,
+      assignee_id: detail.assignee_id,
+      due_at: detail.due_at ? detail.due_at.slice(0, 16) : '',
+    };
   }
 
   closeDetail(): void {
@@ -154,6 +206,7 @@ export class AppComponent {
       }
     } catch (error) { if (generation === this.detailGeneration) this.fail(error); }
     finally { this.saving.set(false); }
+    void this.loadAttention();
   }
 
   async addComment(): Promise<void> {
@@ -171,9 +224,13 @@ export class AppComponent {
       this.notice.set('Комментарий добавлен');
     } catch (error) { if (generation === this.detailGeneration) this.fail(error); }
     finally { this.saving.set(false); }
+    void this.loadAttention();
   }
 
   statusLabel(status: string): string { return this.statuses.find(s => s.value === status)?.label ?? status; }
+  reasonLabel(reason: AttentionReason): string {
+    return { blocked: 'Заблокирована', overdue: 'Просрочена', unassigned: 'Без исполнителя' }[reason] ?? reason;
+  }
   userName(id: number | null): string { return this.context()?.users.find(u => u.id === id)?.name ?? 'Не назначен'; }
   private fail(error: unknown): void { this.error.set(error instanceof Error ? error.message : 'Не удалось выполнить запрос'); }
   private emptyDraft(): { title: string; description: string; status: TaskStatus; assignee_id: number | null; due_at: string } {

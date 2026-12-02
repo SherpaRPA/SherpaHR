@@ -58,10 +58,14 @@ final class Application
             $this->respond($projects);
             return;
         }
+        if ($method === 'GET' && $path === '/api/attention') {
+            $this->respond($this->attention());
+            return;
+        }
         if (preg_match('#^/api/projects/(\d+)/tasks$#', $path, $match)) {
             $project = $this->project((int) $match[1]);
             if ($method === 'GET') {
-                $this->respond($this->all('SELECT t.* FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.project_id=? ORDER BY t.id', [$project['id']]));
+                $this->respond($this->all('SELECT t.* FROM tasks t WHERE t.project_id=? ORDER BY t.id', [$project['id']]));
                 return;
             }
             if ($method === 'POST') {
@@ -102,10 +106,82 @@ final class Application
             $task = $this->task((int) $match[1]);
             $this->writable($this->project($task['project_id']));
             $data = $this->input();
-            $this->text($data['body'] ?? null, 'Комментарий', 5000, true);
-            throw new ApiError('Добавление комментариев пока не реализовано', 501);
+            $body = $data['body'] ?? null;
+            $body = $this->text(is_string($body) ? trim($body) : $body, 'Комментарий', 5000, true);
+            $stmt = $this->db->prepare('INSERT INTO comments (task_id,user_id,body,created_at) SELECT t.id,?,?,? FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=? AND p.archived=0');
+            $stmt->execute([$this->userId, $body, gmdate('Y-m-d\TH:i:s\Z'), $task['id']]);
+            if ($stmt->rowCount() !== 1) {
+                throw new ApiError('Архивный проект доступен только для чтения', 409);
+            }
+            $comment = $this->one('SELECT c.*, u.name AS author FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?', [(int) $this->db->lastInsertId()]);
+            $this->respond($comment, 201);
+            return;
         }
         throw new ApiError('Маршрут не найден', 404);
+    }
+
+    private function attention(): array
+    {
+        $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+        // One query: the latest comment is joined in, not fetched per task.
+        $tasks = $this->all(
+            'SELECT t.*, p.name AS project_name,
+                lc.body AS last_comment_body, lu.name AS last_comment_author, lc.created_at AS last_comment_created_at
+                FROM tasks t
+                JOIN projects p ON p.id = t.project_id
+                JOIN project_members m ON m.project_id = t.project_id AND m.user_id = ?
+                LEFT JOIN comments lc ON lc.id = (SELECT MAX(c.id) FROM comments c WHERE c.task_id = t.id)
+                LEFT JOIN users lu ON lu.id = lc.user_id
+                WHERE p.archived = 0
+                ORDER BY t.id',
+            [$this->userId]);
+        $items = [];
+        foreach ($tasks as $task) {
+            if ($task['status'] === 'done') {
+                continue;
+            }
+            $reasons = $this->attentionReasons($task, $now);
+            if (!$reasons) {
+                continue;
+            }
+            $items[] = [
+                'task_id' => (int) $task['id'],
+                'project_id' => (int) $task['project_id'],
+                'project_name' => $task['project_name'],
+                'title' => $task['title'],
+                'status' => $task['status'],
+                'due_at' => $task['due_at'],
+                'assignee_id' => $task['assignee_id'] === null ? null : (int) $task['assignee_id'],
+                'reasons' => $reasons,
+                'last_comment' => $task['last_comment_body'] === null ? null : [
+                    'body' => $task['last_comment_body'],
+                    'author' => $task['last_comment_author'],
+                    'created_at' => $task['last_comment_created_at'],
+                ],
+            ];
+        }
+        usort($items, static function (array $a, array $b): int {
+            $rank = static fn(array $item): int => in_array('blocked', $item['reasons'], true) ? 0
+                : (in_array('overdue', $item['reasons'], true) ? 1 : 2);
+            return [$rank($a), $a['due_at'] === null, $a['due_at'] ?? '', $a['task_id']]
+                <=> [$rank($b), $b['due_at'] === null, $b['due_at'] ?? '', $b['task_id']];
+        });
+        return $items;
+    }
+
+    private function attentionReasons(array $task, DateTimeImmutable $now): array
+    {
+        $reasons = [];
+        if ($task['status'] === 'blocked') {
+            $reasons[] = 'blocked';
+        }
+        if ($task['due_at'] !== null && $task['due_at'] !== '' && $task['due_at'] < $now->format('Y-m-d\TH:i:s\Z')) {
+            $reasons[] = 'overdue';
+        }
+        if ($task['assignee_id'] === null) {
+            $reasons[] = 'unassigned';
+        }
+        return $reasons;
     }
 
     private function validateTask(array $data, int $projectId, bool $partial): array
