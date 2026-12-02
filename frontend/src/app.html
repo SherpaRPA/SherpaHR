@@ -20,6 +20,32 @@
   <main>
     @if (error()) { <div role="alert" class="alert error">{{error()}}</div> }
     @if (notice()) { <div role="status" class="alert success">{{notice()}}</div> }
+    <section class="attention-section" aria-label="Требует внимания">
+      <h2>Требует внимания <span>{{attention().length}}</span></h2>
+      @if (attentionLoading()) { <div class="empty" role="status">Загружаем сводку…</div> }
+      @else if (attentionError()) { <p class="attention-empty" role="alert">{{attentionError()}}</p> }
+      @else if (attention().length === 0) { <p class="attention-empty">Нет задач, требующих внимания.</p> }
+      @else {
+        <ul class="attention-list">
+          @for (item of attention(); track item.task_id) {
+            <li>
+              <button class="attention-item" (click)="openAttention(item)">
+                <span class="attention-main">
+                  <span class="attention-project">{{item.project_name}}</span>
+                  <span class="attention-title"><span class="task-number">#{{item.task_id}}</span>{{item.title}}</span>
+                  <span class="attention-meta">Исполнитель: {{userName(item.assignee_id)}}@if (item.due_at) { · Срок: {{item.due_at | date:'dd.MM.yyyy HH:mm':'UTC'}} }</span>
+                  @if (item.last_comment) { <span class="attention-comment"><strong>{{item.last_comment.author}}</strong>: {{item.last_comment.body}}</span> }
+                  @else { <span class="attention-comment muted">Комментариев нет.</span> }
+                </span>
+                <span class="attention-reasons">
+                  @for (reason of item.reasons; track reason) { <span class="reason" [class]="'reason ' + reason">{{reasonLabel(reason)}}</span> }
+                </span>
+              </button>
+            </li>
+          }
+        </ul>
+      }
+    </section>
     @if (project(); as p) {
       <div class="breadcrumb">Проекты <span>/</span> {{p.archived ? 'Архив' : 'Рабочее пространство'}}</div>
       <div class="page-heading"><div><h1>{{p.name}}</h1><p>{{p.description}}</p></div>
@@ -62,7 +88,7 @@
         <section class="comments"><h2>Обсуждение <span>{{task.comments.length}}</span></h2>
           @for (c of task.comments; track c.id) { <article><strong>{{c.author}}</strong><time>{{c.created_at | date:'dd.MM.yyyy HH:mm':'UTC'}}</time><p>{{c.body}}</p></article> }
           @empty { <p class="muted">Комментариев пока нет.</p> }
-          @if (!project()?.archived) { <form (ngSubmit)="addComment()"><label>Комментарий<textarea name="comment" [(ngModel)]="comment" rows="3" required maxlength="2000" [disabled]="saving()"></textarea></label><button type="submit" [disabled]="!comment.trim() || saving()">Добавить комментарий</button></form> }
+          @if (!project()?.archived) { <form (ngSubmit)="addComment()"><label>Комментарий<textarea name="comment" [(ngModel)]="comment" rows="3" required maxlength="5000" [disabled]="saving()"></textarea></label><button type="submit" [disabled]="!comment.trim() || saving()">Добавить комментарий</button></form> }
         </section>
       }
     </aside>

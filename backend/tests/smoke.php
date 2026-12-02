@@ -97,6 +97,61 @@ try {
     check(request('POST', '/api/projects/1/tasks', '{broken')[0] === 400, 'malformed JSON returns 400');
     check(request('POST', '/api/projects/1/tasks', '[]')[0] === 400, 'body must be an object');
     check(request('POST', '/api/projects/1/tasks', str_repeat('x', 33000))[0] === 413, 'oversized body rejected');
+
+    // Attention summary: one list across the user's active projects.
+    $byId = static function (array $items): array {
+        $map = [];
+        foreach ($items as $item) {
+            $map[$item['task_id']] = $item;
+        }
+        return $map;
+    };
+    check(request('GET', '/api/attention', null, 999)[0] === 401, 'attention rejects unknown persona');
+    [$status, $summary] = request('GET', '/api/attention');
+    $ids = array_column($summary['data'], 'task_id');
+    check($status === 200 && array_diff(array_column($summary['data'], 'project_id'), [1, 2, 3]) === [], 'Anna attention covers only her active projects');
+    check(in_array(1, $ids, true) && in_array(7, $ids, true), 'attention lists blocked and unassigned tasks');
+    check(!in_array(3, $ids, true) && !in_array(9, $ids, true), 'done tasks are not in attention');
+    check(!in_array(10, $ids, true), 'archived project tasks are not in attention');
+    check(!in_array(11, $ids, true), 'foreign project tasks are not disclosed');
+    check(count($ids) === count(array_unique($ids)), 'each task appears exactly once');
+    $items = $byId($summary['data']);
+    check($items[5]['reasons'] === ['blocked', 'overdue'], 'blocked overdue task has both reasons only');
+    check($items[7]['reasons'] === ['unassigned'], 'task without assignee and due date has unassigned only');
+    $blockedSeen = false;
+    $ordering = true;
+    foreach ($summary['data'] as $item) {
+        if (!in_array('blocked', $item['reasons'], true)) {
+            $blockedSeen = true;
+        } elseif ($blockedSeen) {
+            $ordering = false;
+        }
+    }
+    check($ordering, 'blocked items come before the rest');
+    [, $again] = request('GET', '/api/attention');
+    check(array_column($again['data'], 'task_id') === $ids, 'attention order is deterministic');
+    check($items[1]['last_comment']['body'] === 'Клиент может прислать пример завтра утром.', 'attention keeps latest comment body');
+    check($items[1]['last_comment']['author'] === 'Вера · аналитик', 'attention keeps latest comment author');
+    check($items[1]['last_comment']['created_at'] === '2026-11-11T04:00:00Z', 'attention keeps latest comment time');
+    [, $withoutComment] = request('POST', '/api/projects/2/tasks', ['title' => 'Без обсуждения', 'status' => 'blocked', 'assignee_id' => 2]);
+    [, $noComment] = request('GET', '/api/attention');
+    check(isset($byId($noComment['data'])[$withoutComment['data']['id']]), 'new blocked task appears in attention');
+    check($byId($noComment['data'])[$withoutComment['data']['id']]['last_comment'] === null, 'task without comments has null last_comment');
+    [, $beforeAttention] = request('GET', '/api/tasks/5');
+    request('GET', '/api/attention');
+    [, $afterAttention] = request('GET', '/api/tasks/5');
+    check($afterAttention['data']['version'] === $beforeAttention['data']['version']
+        && $afterAttention['data']['updated_at'] === $beforeAttention['data']['updated_at'], 'attention does not change task version or updated_at');
+    check(request('POST', '/api/tasks/5/comments', ['body' => 'Новый ответ по доступу'], 2)[0] === 201, 'new comment for attention is stored');
+    [, $refreshed] = request('GET', '/api/attention');
+    $refreshedItems = $byId($refreshed['data']);
+    check($refreshedItems[5]['last_comment']['body'] === 'Новый ответ по доступу'
+        && $refreshedItems[5]['last_comment']['author'] === 'Борис · разработчик', 'attention reflects a new comment');
+    check($refreshedItems[5]['reasons'] === ['blocked', 'overdue'], 'new comment leaves task reasons unchanged');
+    [, $veraSummary] = request('GET', '/api/attention', null, 3);
+    $veraIteration = array_column($veraSummary['data'], 'task_id');
+    check(in_array(11, $veraIteration, true) && !in_array(5, $veraIteration, true), 'Vera sees her project tasks, not project 2');
+
     [$status, $response] = request('POST', '/api/projects/1/tasks', [
         'title' => 'Проверка сохранения', 'description' => 'Текст с <b>разметкой</b>',
         'assignee_id' => 2, 'due_at' => '2026-12-01T09:30:00Z',
