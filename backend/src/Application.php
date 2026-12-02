@@ -27,6 +27,7 @@ final class Application
                 throw new ApiError('Неизвестный демо-пользователь', 401);
             }
             $this->userId = (int) $header;
+
             $this->dispatch($method, $path);
         } catch (ApiError $error) {
             http_response_code($error->getCode());
@@ -99,11 +100,24 @@ final class Application
             }
         }
         if ($method === 'POST' && preg_match('#^/api/tasks/(\d+)/comments$#', $path, $match)) {
-            $task = $this->task((int) $match[1]);
+            $taskId = (int) $match[1];
+            $task = $this->task($taskId);
+
             $this->writable($this->project($task['project_id']));
             $data = $this->input();
             $this->text($data['body'] ?? null, 'Комментарий', 5000, true);
-            throw new ApiError('Добавление комментариев пока не реализовано', 501);
+
+            $stmt = $this->db->prepare("INSERT INTO comments(task_id,user_id,body,created_at) VALUES (?,?,?,?)");
+            $stmt->execute([$taskId, $this->userId, $data['body'], gmdate('Y-m-d\TH:i:s\Z')]);
+
+            if ($stmt->rowCount() !== 1) {
+                throw new ApiError('Неизвестная ошибка', 409);
+            }
+
+            $comment = $this->one('SELECT c.*, u.name AS author FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?', [(int) $this->db->lastInsertId()]);
+
+            $this->respond($comment);
+            return;
         }
         throw new ApiError('Маршрут не найден', 404);
     }
